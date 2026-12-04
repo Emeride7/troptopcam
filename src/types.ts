@@ -1,0 +1,137 @@
+export type AppRoute = 'home' | 'entretien' | 'facture';
+
+export type ToastType = 'info' | 'success' | 'warning' | 'error';
+
+export interface ToastMessage {
+  id: string;
+  text: string;
+  type: ToastType;
+}
+
+export interface CompanyInfo {
+  name: string;
+  address: string;
+  extra: string;
+  tel: string;
+  logo: string | null;
+}
+
+export interface ClientInfo {
+  name: string;
+  address: string;
+  extra: string;
+  tel: string;
+}
+
+export type CameraStatus = string;
+
+export interface StatusOption {
+  label: string;
+  isFunctional: boolean;
+}
+
+export interface CameraItem {
+  id: number;
+  name: string;
+  emplacement: string;
+  etat: CameraStatus;
+  model?: string;
+  serialNumber?: string;
+  comment?: string;
+  problemes: string[];
+  actions: string[];
+  lastModified: string;
+}
+
+export interface MaintenanceData {
+  company: CompanyInfo;
+  client: ClientInfo;
+  cameras: CameraItem[];
+  statuses: StatusOption[];
+  emplacements: string[];
+  problemes: string[];
+  actions: string[];
+  problemActionMap: Record<string, string[]>;
+  bonNote: string;
+}
+
+export interface MaintenanceReport {
+  id: string;
+  date: string;
+  savedAt: string;
+  client: ClientInfo;
+  cameras: CameraItem[];
+}
+
+export type InvoiceMode = 'proforma' | 'facture' | 'commande';
+
+export type TaxType = 'tva' | 'aib';
+export type AibMode = 'deduct' | 'add';
+
+export interface InvoiceClientInfo {
+  name: string;
+  address: string;
+  extra: string;
+  ifu: string;
+}
+
+export interface InvoiceItem {
+  id: string;
+  description: string;
+  note: string;
+  qty: number;
+  price: number;
+}
+
+export interface InvoiceDocument {
+  id: string;
+  mode: InvoiceMode;
+  docNumber: string;
+  docDate: string;
+  dueDate?: string;
+  paid?: boolean;
+  currency: string;
+  taxType?: TaxType;
+  aibMode?: AibMode;
+  vatRate: number;
+  emitter: {
+    name: string;
+    address: string;
+    extra: string;
+    tel: string;
+  };
+  client: InvoiceClientInfo;
+  logo: string | null;
+  items: InvoiceItem[];
+  updatedAt: string;
+  savedAt?: string;
+}
+
+export interface StoredClient {
+  name: string;
+  address: string;
+  extra: string;
+  ifu: string;
+}
+
+export interface StoredItemPreset {
+  description: string;
+  price: number;
+}
+
+export interface PendingInvoiceData {
+  client: InvoiceClientInfo;
+  emitter?: {
+    name: string;
+    address: string;
+    extra: string;
+    tel: string;
+    logo?: string | null;
+  };
+  items: Array<{
+    description: string;
+    note: string;
+    qty: number;
+    price: number;
+  }>;
+}
