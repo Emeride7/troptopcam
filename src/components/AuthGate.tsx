@@ -1,6 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Camera, Loader2, Lock } from 'lucide-react';
-import { hydrate, isOwner } from '../lib/cloud';
+import {
+  cancelHydration,
+  hasLocalData,
+  hydrate,
+  isOwner,
+  markOffline,
+  withTimeout,
+} from '../lib/cloud';
 import { cloudEnabled, supabase } from '../lib/supabase';
 
 type Phase = 'loading' | 'login' | 'ready';
@@ -14,7 +21,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   async function enter(): Promise<void> {
     if (!supabase) return;
-    const owner = await isOwner();
+    const owner = await withTimeout(isOwner(), 8000);
     if (owner === false) {
       await supabase.auth.signOut();
       setError("Ce compte n'est pas autorisé à utiliser CamSuite.");
@@ -22,9 +29,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
       return;
     }
     try {
-      await hydrate();
+      const done = await withTimeout(hydrate(), 10000);
+      if (done === 'timeout' || owner === 'timeout' || owner === 'unknown') {
+        cancelHydration();
+        markOffline();
+      }
     } catch {
-      // Hors ligne : on continue avec les données locales, la synchro reprendra seule.
+      // Réseau indisponible : on continue avec les données locales, la synchro reprendra seule.
+      cancelHydration();
+      markOffline();
     }
     setPhase('ready');
   }
@@ -32,10 +45,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!supabase) return;
     let cancelled = false;
-    supabase.auth.getSession().then(({ data }) => {
+    withTimeout(supabase.auth.getSession(), 6000).then((res) => {
       if (cancelled) return;
-      if (data.session) void enter();
-      else setPhase('login');
+      const failed = res === 'timeout' || Boolean(res.error);
+      if (res !== 'timeout' && !res.error && res.data.session) void enter();
+      else if (failed && hasLocalData()) {
+        // Pas de réseau pour renouveler la session : on ouvre quand même avec les données locales.
+        cancelHydration();
+        markOffline();
+        setPhase('ready');
+      } else setPhase('login');
     });
     return () => {
       cancelled = true;
