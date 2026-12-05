@@ -26,6 +26,31 @@ function setStatus(next: SyncStatus) {
   listeners.forEach((cb) => cb(next));
 }
 
+/** Passe en « hors ligne » : les modifications restent en attente et sont renvoyées plus tard. */
+export function markOffline(): void {
+  if (!cloudEnabled) return;
+  setStatus('error');
+  window.clearTimeout(retryTimer);
+  retryTimer = window.setTimeout(() => void flush(), 15000);
+}
+
+/** Évite qu'une hydratation tardive écrase des données déjà affichées à l'écran. */
+let hydrationCancelled = false;
+export function cancelHydration(): void {
+  hydrationCancelled = true;
+}
+
+export function hasLocalData(): boolean {
+  return SYNC_KEYS.some((k) => localStorage.getItem(k) !== null);
+}
+
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | 'timeout'> {
+  return Promise.race([
+    p,
+    new Promise<'timeout'>((resolve) => window.setTimeout(() => resolve('timeout'), ms)),
+  ]);
+}
+
 export function getSyncStatus(): SyncStatus {
   return status;
 }
@@ -138,6 +163,7 @@ export async function hydrate(): Promise<void> {
   if (!supabase) return;
   const { data, error } = await supabase.from('cs_kv').select('key,value');
   if (error) throw error;
+  if (hydrationCancelled) return;
   const remote = new Map<string, unknown>((data || []).map((r) => [r.key as string, r.value]));
   const dirty = readDirty();
 
