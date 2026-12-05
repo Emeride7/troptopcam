@@ -14,6 +14,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  RotateCcw,
   Save,
   Trash2,
   Upload,
@@ -832,16 +833,27 @@ export function FacturePage({
     showToast('Document validé et enregistré.', 'success');
   }
 
-  function handleMarkPaid(item: InvoiceDocument) {
+  function handleSetPaid(item: InvoiceDocument, paid: boolean) {
     const next = history.map((h) =>
-      h.id === item.id ? { ...h, paid: true, updatedAt: new Date().toISOString() } : h
+      h.id === item.id ? { ...h, paid, updatedAt: new Date().toISOString() } : h
     );
     storage.set(STORAGE_KEYS.history, next);
     setHistory(next);
     if (doc.id === item.id) {
-      setDoc((prev) => ({ ...prev, paid: true }));
+      setDoc((prev) => ({ ...prev, paid }));
     }
-    showToast('Document marqué comme validé.', 'success');
+    showToast(
+      paid ? 'Document marqué comme validé.' : 'Document remis en attente.',
+      'success'
+    );
+  }
+
+  function handleMarkPaid(item: InvoiceDocument) {
+    handleSetPaid(item, true);
+  }
+
+  function handleMarkPending(item: InvoiceDocument) {
+    handleSetPaid(item, false);
   }
 
   function handleEditArchivedDoc(item: InvoiceDocument) {
@@ -1056,6 +1068,16 @@ export function FacturePage({
                   <span>Valider</span>
                 </button>
               )}
+              {viewedDocument.paid && (
+                <button
+                  type="button"
+                  onClick={() => handleMarkPending(viewedDocument)}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Remettre en attente</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleEditArchivedDoc(viewedDocument)}
@@ -1210,6 +1232,16 @@ export function FacturePage({
                               className="font-semibold text-[var(--primary)] underline hover:opacity-80"
                             >
                               Valider
+                            </button>
+                          )}
+
+                          {item.paid && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkPending(item)}
+                              className="font-semibold text-amber-700 underline hover:opacity-80"
+                            >
+                              Remettre en attente
                             </button>
                           )}
 
