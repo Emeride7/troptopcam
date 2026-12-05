@@ -1,6 +1,6 @@
 import { ArrowRight, CheckCircle2, FileSpreadsheet, FileText, Wrench } from 'lucide-react';
 import type { AppRoute, InvoiceDocument, MaintenanceData, MaintenanceReport } from '../types';
-import { storage } from '../utils/shared';
+import { computeInvoiceTotals, storage } from '../utils/shared';
 
 interface HomePageProps {
   onNavigate: (route: AppRoute) => void;
@@ -19,6 +19,46 @@ export function HomePage({ onNavigate }: HomePageProps) {
   const cameraCount = maintenance?.cameras?.length ?? 0;
   const workingCount = maintenance?.cameras?.filter((c) => isFunctionalStatus(c.etat)).length ?? 0;
   const faultyCount = maintenance?.cameras?.filter((c) => !isFunctionalStatus(c.etat)).length ?? 0;
+
+  // --- Tableau de bord facturation ---
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const monthKey = todayIso.slice(0, 7);
+  const sumOf = (list: InvoiceDocument[]) =>
+    list.reduce((acc, inv) => acc + computeInvoiceTotals(inv).total, 0);
+  const factures = invoices.filter((i) => i.mode === 'facture');
+  const toCollect = factures.filter((i) => !i.paid);
+  const overdue = toCollect.filter((i) => i.dueDate && i.dueDate < todayIso);
+  const billedThisMonth = factures.filter((i) => (i.docDate || '').startsWith(monthKey));
+  const openProformas = invoices.filter((i) => i.mode === 'proforma' && !i.paid);
+  const money = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
+  const currency = (invoices[0]?.currency || 'CFA').trim() || 'CFA';
+
+  const tiles: Array<{ label: string; value: string; hint: string; tone: string }> = [
+    {
+      label: 'À encaisser',
+      value: `${money.format(sumOf(toCollect))} ${currency}`,
+      hint: `${toCollect.length} facture${toCollect.length > 1 ? 's' : ''} en attente`,
+      tone: 'text-amber-700',
+    },
+    {
+      label: 'En retard',
+      value: `${money.format(sumOf(overdue))} ${currency}`,
+      hint: `${overdue.length} à relancer`,
+      tone: overdue.length > 0 ? 'text-red-700' : 'text-slate-900',
+    },
+    {
+      label: 'Facturé ce mois',
+      value: `${money.format(sumOf(billedThisMonth))} ${currency}`,
+      hint: `${billedThisMonth.length} facture${billedThisMonth.length > 1 ? 's' : ''}`,
+      tone: 'text-slate-900',
+    },
+    {
+      label: 'Pro forma ouverts',
+      value: String(openProformas.length),
+      hint: openProformas.length > 0 ? `${money.format(sumOf(openProformas))} ${currency}` : 'aucun en attente',
+      tone: 'text-slate-900',
+    },
+  ];
 
   return (
     <div className="mx-auto max-w-6xl px-3 py-5 sm:px-6 sm:py-8 lg:px-8">
@@ -86,6 +126,30 @@ export function HomePage({ onNavigate }: HomePageProps) {
           </div>
         </div>
       </section>
+
+      {/* Tableau de bord facturation */}
+      {invoices.length > 0 && (
+        <section className="mt-6 sm:mt-8" aria-label="Tableau de bord facturation">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {tiles.map((t) => (
+              <button
+                key={t.label}
+                type="button"
+                onClick={() => onNavigate('facture')}
+                className="rounded-xl border border-slate-200 bg-white p-3.5 text-left transition-colors hover:border-[var(--primary)] sm:p-4"
+              >
+                <p className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                  {t.label}
+                </p>
+                <p className={`font-mono-num mt-1 truncate text-lg font-extrabold sm:text-xl ${t.tone}`}>
+                  {t.value}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-slate-500">{t.hint}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Deux modules principaux */}
       <section className="mt-6 grid grid-cols-1 gap-5 sm:mt-8 sm:gap-6 md:grid-cols-2">

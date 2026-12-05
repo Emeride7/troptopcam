@@ -13,9 +13,12 @@ import {
   FileText,
   Pencil,
   Plus,
+  Copy,
   Printer,
+  ReceiptText,
   RotateCcw,
   Save,
+  Share2,
   Trash2,
   Upload,
   UserCheck,
@@ -388,6 +391,7 @@ export function FacturePage({
   });
   const [viewingDocId, setViewingDocId] = useState<string | null>(null);
   const [docSearch, setDocSearch] = useState('');
+  const [filterStatus, setFilterStatus] = useState<'all' | DocStatusKind>('all');
   const [emitterExpanded, setEmitterExpanded] = useState(() => {
     const saved = storage.get<InvoiceDocument | null>(STORAGE_KEYS.draft, null);
     return !saved?.emitter?.name;
@@ -507,6 +511,12 @@ export function FacturePage({
         archiveDocument(doc, true);
       }
 
+      const knownPrices = storage.get<StoredItemPreset[]>(STORAGE_KEYS.items, []);
+      const rememberedPrice = (description: string) =>
+        knownPrices.find(
+          (p) => p.description.trim().toLowerCase() === description.trim().toLowerCase()
+        )?.price ?? 0;
+
       const nextItems: InvoiceItem[] =
         Array.isArray(pending.items) && pending.items.length > 0
           ? pending.items.map((it) => ({
@@ -514,7 +524,8 @@ export function FacturePage({
               description: it.description || '',
               note: it.note || '',
               qty: clampNumber(it.qty, 1),
-              price: clampNumber(it.price, 0),
+              // Prix du rapport s'il existe, sinon dernier prix utilisé pour la même description
+              price: clampNumber(it.price, 0) || rememberedPrice(it.description || ''),
             }))
           : [createEmptyItem()];
 
@@ -579,15 +590,16 @@ export function FacturePage({
 
   const filteredDocuments = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
-    if (!q) return history;
-    return history.filter((item) =>
-      [item.docNumber, item.client?.name, item.docDate, getModeTitle(item.mode)]
+    return history.filter((item) => {
+      if (filterStatus !== 'all' && getDocStatus(item) !== filterStatus) return false;
+      if (!q) return true;
+      return [item.docNumber, item.client?.name, item.docDate, getModeTitle(item.mode)]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
-        .includes(q)
-    );
-  }, [history, docSearch]);
+        .includes(q);
+    });
+  }, [history, docSearch, filterStatus]);
 
   const viewedDocument = useMemo(() => {
     if (!viewingDocId) return null;
@@ -856,6 +868,93 @@ export function FacturePage({
     handleSetPaid(item, false);
   }
 
+  function buildCopyOf(item: InvoiceDocument, targetMode: InvoiceMode): InvoiceDocument {
+    const today = todayISO();
+    // Garde-fou : ne jamais réutiliser un numéro déjà présent dans la liste
+    const used = new Set(
+      storage.get<InvoiceDocument[]>(STORAGE_KEYS.history, []).map((h) => h.docNumber)
+    );
+    let nextNumber = generateNextNumber(targetMode, today);
+    for (let i = 0; used.has(nextNumber) && i < 1000; i++) {
+      nextNumber = generateNextNumber(targetMode, today);
+    }
+    return {
+      ...item,
+      id: uid(),
+      mode: targetMode,
+      docNumber: nextNumber,
+      docDate: today,
+      dueDate: addDaysISO(today, 30),
+      paid: false,
+      savedAt: undefined,
+      items: item.items.map((it) => ({ ...it, id: uid() })),
+      client: { ...item.client },
+      emitter: { ...item.emitter },
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  async function handleConvertToInvoice(item: InvoiceDocument) {
+    const ok = await requestConfirm({
+      title: `Convertir ${item.docNumber} en facture ?`,
+      message:
+        'Une nouvelle facture sera créée avec le même client, les mêmes lignes et les mêmes prix. Le pro forma d’origine est conservé.',
+      confirmLabel: 'Créer la facture',
+    });
+    if (!ok) return;
+    const copy = buildCopyOf(item, 'facture');
+    archiveDocument(copy, true);
+    setFilterStatus('all');
+    setDocSearch('');
+    setViewingDocId(copy.id);
+    setSubTab('documents');
+    showToast(`Facture ${copy.docNumber} créée à partir de ${item.docNumber}.`, 'success');
+  }
+
+  function handleDuplicate(item: InvoiceDocument) {
+    const copy = buildCopyOf(item, normalizeMode(item.mode));
+    setDraftNumeric({});
+    setDoc(copy);
+    setViewingDocId(null);
+    setSubTab('editor');
+    showToast(`Copie de ${item.docNumber} prête : ${copy.docNumber}.`, 'success');
+  }
+
+  async function handleSharePDF(target: InvoiceDocument = doc) {
+    if (!validateBeforeExport(target)) return;
+    try {
+      const { blob, fileName } = exportInvoicePDF({ data: target, themeColor, output: 'blob' });
+      if (!blob) throw new Error('no-blob');
+      const file = new File([blob], fileName, { type: 'application/pdf' });
+      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+      if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
+        try {
+          await nav.share({
+            files: [file],
+            title: `${getModeTitle(target.mode)} ${target.docNumber}`,
+            text: `${getModePaperHeading(target.mode)} ${target.docNumber}`,
+          });
+        } catch (err) {
+          // Annulation par l'utilisateur : rien à signaler
+          if ((err as DOMException)?.name !== 'AbortError') throw err;
+        }
+        return;
+      }
+      // Partage non disponible (ordinateur, ancien navigateur) : on télécharge le PDF
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Partage indisponible sur cet appareil : le PDF a été téléchargé.', 'info');
+    } catch {
+      showToast('Impossible de préparer le PDF à partager.', 'error');
+    }
+  }
+
   function handleEditArchivedDoc(item: InvoiceDocument) {
     setDraftNumeric({});
     setDoc({
@@ -1078,6 +1177,32 @@ export function FacturePage({
                   <span>Remettre en attente</span>
                 </button>
               )}
+              {normalizeMode(viewedDocument.mode) === 'proforma' && (
+                <button
+                  type="button"
+                  onClick={() => void handleConvertToInvoice(viewedDocument)}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  <ReceiptText className="h-3.5 w-3.5" />
+                  <span>Convertir en facture</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDuplicate(viewedDocument)}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                <span>Dupliquer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSharePDF(viewedDocument)}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>Partager</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleEditArchivedDoc(viewedDocument)}
@@ -1169,11 +1294,36 @@ export function FacturePage({
             </div>
           </div>
 
+          {/* Filtre par statut */}
+          <div className="no-print -mt-2 flex flex-wrap gap-2">
+            {(
+              [
+                ['all', 'Tous'],
+                ['wait', 'En attente'],
+                ['late', 'En retard'],
+                ['ok', 'Validés'],
+              ] as Array<['all' | DocStatusKind, string]>
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setFilterStatus(value)}
+                className={`min-h-[34px] rounded-full border px-3.5 py-1 text-xs font-semibold ${
+                  filterStatus === value
+                    ? 'border-[var(--primary)] bg-[var(--primary)] text-white'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {/* Liste plate des documents */}
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
             {filteredDocuments.length === 0 ? (
               <div className="px-4 py-12 text-center text-sm text-slate-500">
-                {docSearch
+                {docSearch || filterStatus !== 'all'
                   ? 'Aucun document ne correspond à votre recherche.'
                   : 'Aucun document enregistré pour le moment. Créez le premier depuis l’onglet Éditeur.'}
               </div>
@@ -1263,6 +1413,26 @@ export function FacturePage({
                             <span>Éditer</span>
                           </button>
 
+                          {normalizeMode(item.mode) === 'proforma' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleConvertToInvoice(item)}
+                              className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:text-indigo-900"
+                            >
+                              <ReceiptText className="h-3.5 w-3.5" />
+                              <span>En facture</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleDuplicate(item)}
+                            className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Dupliquer</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleDeleteHistoryItem(item)}
@@ -1325,6 +1495,14 @@ export function FacturePage({
               >
                 <FileText className="h-3.5 w-3.5" />
                 <span>PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSharePDF(doc)}
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 sm:min-h-0"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>Partager</span>
               </button>
               <button
                 type="button"
