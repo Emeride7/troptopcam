@@ -845,14 +845,36 @@ export function FacturePage({
     showToast('Document validé et enregistré.', 'success');
   }
 
+  function getLinkedInvoice(item: InvoiceDocument): InvoiceDocument | undefined {
+    if (!item.invoiceId) return undefined;
+    return history.find((h) => h.id === item.invoiceId);
+  }
+
   function handleSetPaid(item: InvoiceDocument, paid: boolean) {
+    // Un pro forma validé devient automatiquement une facture (une seule fois)
+    const copy =
+      paid && normalizeMode(item.mode) === 'proforma' && !getLinkedInvoice(item)
+        ? buildCopyOf(item, 'facture')
+        : null;
+    const link = copy ? { invoiceId: copy.id } : {};
+
     const next = history.map((h) =>
-      h.id === item.id ? { ...h, paid, updatedAt: new Date().toISOString() } : h
+      h.id === item.id ? { ...h, paid, ...link, updatedAt: new Date().toISOString() } : h
     );
     storage.set(STORAGE_KEYS.history, next);
     setHistory(next);
     if (doc.id === item.id) {
-      setDoc((prev) => ({ ...prev, paid }));
+      setDoc((prev) => ({ ...prev, paid, ...link }));
+    }
+
+    if (copy) {
+      archiveDocument(copy, true);
+      setFilterStatus('all');
+      setDocSearch('');
+      setViewingDocId(copy.id);
+      setSubTab('documents');
+      showToast(`Pro forma accepté : facture ${copy.docNumber} créée.`, 'success');
+      return;
     }
     showToast(
       paid ? 'Document marqué comme validé.' : 'Document remis en attente.',
@@ -886,6 +908,7 @@ export function FacturePage({
       docDate: today,
       dueDate: addDaysISO(today, 30),
       paid: false,
+      invoiceId: undefined,
       savedAt: undefined,
       items: item.items.map((it) => ({ ...it, id: uid() })),
       client: { ...item.client },
@@ -895,20 +918,21 @@ export function FacturePage({
   }
 
   async function handleConvertToInvoice(item: InvoiceDocument) {
+    const existing = getLinkedInvoice(item);
+    if (existing) {
+      setViewingDocId(existing.id);
+      setSubTab('documents');
+      showToast(`Ce pro forma a déjà la facture ${existing.docNumber}.`, 'info');
+      return;
+    }
     const ok = await requestConfirm({
       title: `Convertir ${item.docNumber} en facture ?`,
       message:
-        'Une nouvelle facture sera créée avec le même client, les mêmes lignes et les mêmes prix. Le pro forma d’origine est conservé.',
+        'Une nouvelle facture sera créée avec le même client, les mêmes lignes et les mêmes prix. Le pro forma sera marqué comme accepté.',
       confirmLabel: 'Créer la facture',
     });
     if (!ok) return;
-    const copy = buildCopyOf(item, 'facture');
-    archiveDocument(copy, true);
-    setFilterStatus('all');
-    setDocSearch('');
-    setViewingDocId(copy.id);
-    setSubTab('documents');
-    showToast(`Facture ${copy.docNumber} créée à partir de ${item.docNumber}.`, 'success');
+    handleSetPaid(item, true);
   }
 
   function handleDuplicate(item: InvoiceDocument) {
@@ -1164,7 +1188,9 @@ export function FacturePage({
                   className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  <span>Valider</span>
+                  <span>
+                    {normalizeMode(viewedDocument.mode) === 'proforma' ? 'Valider et facturer' : 'Valider'}
+                  </span>
                 </button>
               )}
               {viewedDocument.paid && (
@@ -1177,16 +1203,21 @@ export function FacturePage({
                   <span>Remettre en attente</span>
                 </button>
               )}
-              {normalizeMode(viewedDocument.mode) === 'proforma' && (
-                <button
-                  type="button"
-                  onClick={() => void handleConvertToInvoice(viewedDocument)}
-                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-                >
-                  <ReceiptText className="h-3.5 w-3.5" />
-                  <span>Convertir en facture</span>
-                </button>
-              )}
+              {normalizeMode(viewedDocument.mode) === 'proforma' &&
+                (getLinkedInvoice(viewedDocument) || viewedDocument.paid) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConvertToInvoice(viewedDocument)}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <ReceiptText className="h-3.5 w-3.5" />
+                    <span>
+                      {getLinkedInvoice(viewedDocument)
+                        ? `Voir la facture ${getLinkedInvoice(viewedDocument)?.docNumber}`
+                        : 'Convertir en facture'}
+                    </span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => handleDuplicate(viewedDocument)}
@@ -1381,7 +1412,7 @@ export function FacturePage({
                               onClick={() => handleMarkPaid(item)}
                               className="font-semibold text-[var(--primary)] underline hover:opacity-80"
                             >
-                              Valider
+                              {normalizeMode(item.mode) === 'proforma' ? 'Valider et facturer' : 'Valider'}
                             </button>
                           )}
 
@@ -1413,16 +1444,21 @@ export function FacturePage({
                             <span>Éditer</span>
                           </button>
 
-                          {normalizeMode(item.mode) === 'proforma' && (
-                            <button
-                              type="button"
-                              onClick={() => void handleConvertToInvoice(item)}
-                              className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:text-indigo-900"
-                            >
-                              <ReceiptText className="h-3.5 w-3.5" />
-                              <span>En facture</span>
-                            </button>
-                          )}
+                          {normalizeMode(item.mode) === 'proforma' &&
+                            (getLinkedInvoice(item) || item.paid) && (
+                              <button
+                                type="button"
+                                onClick={() => void handleConvertToInvoice(item)}
+                                className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:text-indigo-900"
+                              >
+                                <ReceiptText className="h-3.5 w-3.5" />
+                                <span>
+                                  {getLinkedInvoice(item)
+                                    ? `Voir ${getLinkedInvoice(item)?.docNumber}`
+                                    : 'En facture'}
+                                </span>
+                              </button>
+                            )}
 
                           <button
                             type="button"
