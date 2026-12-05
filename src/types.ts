@@ -90,6 +90,8 @@ export interface InvoiceDocument {
   docDate: string;
   dueDate?: string;
   paid?: boolean;
+  /** Pro forma : id de la facture créée à partir de ce document (évite les doublons). */
+  invoiceId?: string;
   currency: string;
   taxType?: TaxType;
   aibMode?: AibMode;
