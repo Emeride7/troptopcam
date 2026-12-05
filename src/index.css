@@ -63,3 +63,9 @@
     box-shadow: none !important;
   }
 }
+
+/* Mode application : évite le « tirer pour rafraîchir » qui recharge la page par accident */
+html,
+body {
+  overscroll-behavior-y: none;
+}
