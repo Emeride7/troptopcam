@@ -183,7 +183,9 @@ function formatDateLabelFR(isoStr?: string): string {
 export function exportInvoicePDF(params: {
   data: InvoiceDocument;
   themeColor: string;
-}): { logoWarning: boolean } {
+  /** 'blob' : renvoie le PDF sans le télécharger (pour le partage). */
+  output?: 'save' | 'blob';
+}): { logoWarning: boolean; blob?: Blob; fileName: string } {
   const { data, themeColor } = params;
   const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable;
   const pageW = 210;
@@ -466,6 +468,10 @@ export function exportInvoicePDF(params: {
   );
 
   const safeNum = (data.docNumber || 'document').replace(/[^a-zA-Z0-9_-]/g, '_');
-  doc.save(`${fileTitle}_${safeNum}.pdf`);
-  return { logoWarning };
+  const fileName = `${fileTitle}_${safeNum}.pdf`;
+  if (params.output === 'blob') {
+    return { logoWarning, blob: doc.output('blob'), fileName };
+  }
+  doc.save(fileName);
+  return { logoWarning, fileName };
 }
