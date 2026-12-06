@@ -6,12 +6,14 @@ import { ToastContainer } from './components/Toast';
 import { EntretienPage } from './pages/EntretienPage';
 import { FacturePage } from './pages/FacturePage';
 import { HomePage } from './pages/HomePage';
+import { InstallationPage } from './pages/InstallationPage';
 import type { AppRoute, ToastMessage, ToastType } from './types';
 import { hexToRgb, lightenDarkenColor, uid } from './utils/shared';
 
 function parseRouteFromHash(): AppRoute {
   const hash = window.location.hash.replace('#', '').toLowerCase();
   if (hash === '/entretien' || hash === 'entretien') return 'entretien';
+  if (hash === '/installation' || hash === 'installation') return 'installation';
   if (hash === '/facture' || hash === 'facture') return 'facture';
   return 'home';
 }
@@ -96,7 +98,7 @@ export default function App() {
           </button>
 
           <nav
-            className="order-3 grid w-full grid-cols-3 gap-1.5 border-t border-white/15 pt-2.5 md:order-2 md:flex md:w-auto md:items-center md:gap-5 md:border-t-0 md:pt-0"
+            className="order-3 grid w-full grid-cols-4 gap-1.5 border-t border-white/15 pt-2.5 md:order-2 md:flex md:w-auto md:items-center md:gap-5 md:border-t-0 md:pt-0"
             aria-label="Navigation principale"
           >
             <button
@@ -120,6 +122,17 @@ export default function App() {
               }`}
             >
               Entretien
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('installation')}
+              className={`flex min-h-[40px] items-center justify-center rounded-lg px-1 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:px-3 sm:text-sm ${
+                route === 'installation'
+                  ? 'bg-white/20 text-white'
+                  : 'text-white/85 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Installation
             </button>
             <button
               type="button"
@@ -158,6 +171,14 @@ export default function App() {
         {route === 'home' && <HomePage onNavigate={navigate} />}
         {route === 'entretien' && (
           <EntretienPage
+            themeColor={themeColor}
+            showToast={showToast}
+            requestConfirm={requestConfirm}
+            onNavigate={navigate}
+          />
+        )}
+        {route === 'installation' && (
+          <InstallationPage
             themeColor={themeColor}
             showToast={showToast}
             requestConfirm={requestConfirm}

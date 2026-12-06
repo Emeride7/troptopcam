@@ -1,4 +1,4 @@
-export type AppRoute = 'home' | 'entretien' | 'facture';
+export type AppRoute = 'home' | 'entretien' | 'installation' | 'facture';
 
 export type ToastType = 'info' | 'success' | 'warning' | 'error';
 
@@ -136,4 +136,42 @@ export interface PendingInvoiceData {
     qty: number;
     price: number;
   }>;
+}
+
+// --- Rapport d'installation ---
+export interface InstallTests {
+  image: boolean;
+  night: boolean;
+  recording: boolean;
+  remote: boolean;
+}
+
+export interface InstallCamera {
+  id: string;
+  name: string; // nom affiché à l'écran
+  emplacement: string;
+  model: string;
+  serialNumber: string;
+  ip: string;
+  channel: string; // canal de l'enregistreur
+  tests: InstallTests;
+  note: string;
+}
+
+export interface InstallationData {
+  id: string;
+  number: string;
+  date: string;
+  technician: string;
+  clientName: string;
+  siteAddress: string;
+  nvrModel: string;
+  nvrIp: string;
+  nvrDisk: string;
+  cameras: InstallCamera[];
+  updatedAt?: string;
+}
+
+export interface InstallationReport extends InstallationData {
+  savedAt: string;
 }
