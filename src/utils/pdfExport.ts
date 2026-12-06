@@ -1,6 +1,13 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { CameraItem, ClientInfo, CompanyInfo, InvoiceDocument, StatusOption } from '../types';
+import type {
+  CameraItem,
+  ClientInfo,
+  CompanyInfo,
+  InstallationData,
+  InvoiceDocument,
+  StatusOption,
+} from '../types';
 import {
   clampNumber,
   cleanSpaces,
@@ -472,6 +479,167 @@ export function exportInvoicePDF(params: {
   if (params.output === 'blob') {
     return { logoWarning, blob: doc.output('blob'), fileName };
   }
+  doc.save(fileName);
+  return { logoWarning, fileName };
+}
+
+function formatDateFR(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso || '';
+}
+
+export function exportInstallationPDF(params: {
+  data: InstallationData;
+  company: CompanyInfo;
+  themeColor: string;
+  output?: 'save' | 'blob';
+}): { logoWarning: boolean; blob?: Blob; fileName: string } {
+  const { data, company, themeColor } = params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable;
+  const pageW = 210;
+  const margin = 15;
+  const primary = hexToRgb(themeColor);
+  const secondary = hexToRgb(lightenDarkenColor(themeColor, 28));
+  let logoWarning = false;
+
+  // Bandeau
+  doc.setFillColor(primary[0], primary[1], primary[2]);
+  doc.rect(0, 0, pageW, 34, 'F');
+  let leftX = margin;
+  if (company.logo) {
+    try {
+      const format = getDataUrlMime(company.logo) === 'image/png' ? 'PNG' : 'JPEG';
+      doc.addImage(company.logo, format, margin, 6, 22, 22, undefined, 'FAST');
+      leftX = margin + 26;
+    } catch {
+      logoWarning = true;
+    }
+  }
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(doc.splitTextToSize(company.name || 'Prestataire', 95).slice(0, 1), leftX, 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  [company.address, company.extra, company.tel]
+    .filter(Boolean)
+    .slice(0, 3)
+    .forEach((line, idx) => {
+      doc.text(doc.splitTextToSize(line, 95).slice(0, 1), leftX, 18 + idx * 4.5);
+    });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text("RAPPORT D'INSTALLATION", pageW - margin, 13, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`N° ${data.number}`, pageW - margin, 20, { align: 'right' });
+  doc.text(`Date : ${formatDateFR(data.date)}`, pageW - margin, 25.5, { align: 'right' });
+
+  // Bloc chantier
+  let y = 42;
+  const info: Array<[string, string]> = [
+    ['Client', data.clientName || '-'],
+    ['Site', data.siteAddress || '-'],
+    ['Technicien', data.technician || '-'],
+  ];
+  const nvr = [data.nvrModel, data.nvrIp ? `IP ${data.nvrIp}` : '', data.nvrDisk ? `Disque ${data.nvrDisk}` : '']
+    .filter(Boolean)
+    .join('  ·  ');
+  if (nvr) info.push(['Enregistreur', nvr]);
+  const boxH = 8 + info.length * 6;
+  doc.setFillColor(238, 242, 255);
+  doc.roundedRect(margin, y, pageW - margin * 2, boxH, 3, 3, 'F');
+  doc.setDrawColor(secondary[0], secondary[1], secondary[2]);
+  doc.setLineWidth(0.7);
+  doc.line(margin, y, margin, y + boxH);
+  info.forEach(([label, value], i) => {
+    const ly = y + 8 + i * 6;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(secondary[0], secondary[1], secondary[2]);
+    doc.text(label.toUpperCase(), margin + 4, ly);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(doc.splitTextToSize(value, pageW - margin * 2 - 40).slice(0, 1), margin + 34, ly);
+  });
+  y += boxH + 8;
+
+  const testLabels: Array<[keyof InstallationData['cameras'][number]['tests'], string]> = [
+    ['image', 'Image'],
+    ['night', 'Nuit'],
+    ['recording', 'Enreg.'],
+    ['remote', 'Distance'],
+  ];
+  const body = data.cameras.map((c) => {
+    const hw = [c.model, c.serialNumber ? `S/N: ${c.serialNumber}` : ''].filter(Boolean).join(' · ');
+    const ok = testLabels.filter(([k]) => c.tests[k]).map(([, l]) => l);
+    const ko = testLabels.filter(([k]) => !c.tests[k]).map(([, l]) => l);
+    const testsTxt =
+      (ok.length ? `OK : ${ok.join(', ')}` : 'Aucun test validé') + (ko.length && ok.length ? `\nÀ vérifier : ${ko.join(', ')}` : '');
+    return [
+      hw ? `${c.name}\n${hw}` : c.name,
+      c.emplacement || '-',
+      c.ip || '-',
+      c.channel || '-',
+      testsTxt,
+      c.note?.trim() || '-',
+    ];
+  });
+
+  autoTable(doc, {
+    head: [['Caméra / Matériel', 'Emplacement', 'Adresse IP', 'Canal', 'Tests', 'Observations']],
+    body,
+    startY: y,
+    margin: { left: margin, right: margin },
+    styles: { fontSize: 8, cellPadding: 3, overflow: 'linebreak' },
+    headStyles: { fillColor: primary, textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 38 },
+      1: { cellWidth: 26 },
+      2: { cellWidth: 26 },
+      3: { cellWidth: 16 },
+      4: { cellWidth: 34 },
+      5: { cellWidth: 'auto' },
+    },
+  });
+
+  let fy = (doc.lastAutoTable?.finalY ?? y) + 8;
+  fy = ensurePdfRoom(doc, fy + 50);
+  fy -= 50;
+  const complete = data.cameras.filter((c) => Object.values(c.tests).every(Boolean)).length;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Total caméras installées : ${data.cameras.length}`, margin, fy);
+  doc.text(`Tests complets : ${complete} / ${data.cameras.length}`, pageW - margin, fy, { align: 'right' });
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text("Aucun mot de passe ni identifiant n'est inscrit dans ce rapport.", margin, fy + 6);
+
+  // Signatures
+  const boxW = (pageW - margin * 2 - 10) / 2;
+  const sigY = fy + 12;
+  [
+    ['Technicien', data.technician],
+    ['Client — bon pour réception', data.clientName],
+  ].forEach(([label, name], i) => {
+    const x = margin + i * (boxW + 10);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, sigY, boxW, 24, 2, 2, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, x + 3, sigY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(doc.splitTextToSize(name || '', boxW - 6).slice(0, 1), x + 3, sigY + 21);
+  });
+
+  const fileName = `installation_${(data.number || 'rapport').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+  if (params.output === 'blob') return { logoWarning, blob: doc.output('blob'), fileName };
   doc.save(fileName);
   return { logoWarning, fileName };
 }
