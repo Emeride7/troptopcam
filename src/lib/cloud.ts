@@ -10,6 +10,9 @@ export const SYNC_KEYS = [
   'invoiceCounters.v2',
   'invoiceClients.v2',
   'invoiceItems.v2',
+  'installationDraft.v1',
+  'installationReports.v1',
+  'installationCounter.v1',
 ] as const;
 
 const SYNC_SET = new Set<string>(SYNC_KEYS);
