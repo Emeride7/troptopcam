@@ -11,6 +11,7 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FileText,
+  Package,
   Pencil,
   Plus,
   Copy,
@@ -18,6 +19,7 @@ import {
   ReceiptText,
   RotateCcw,
   Save,
+  Search,
   Share2,
   Trash2,
   Upload,
@@ -57,7 +59,7 @@ const STORAGE_KEYS = {
   items: 'invoiceItems.v2',
 };
 
-type BillingSubTab = 'documents' | 'editor' | 'clients';
+type BillingSubTab = 'documents' | 'editor' | 'articles' | 'clients';
 
 function addDaysISO(baseISO: string, days: number): string {
   const d = baseISO ? new Date(baseISO) : new Date();
@@ -124,6 +126,11 @@ function generateNextNumber(mode: InvoiceMode, docDate: string): string {
   counters[key] = next;
   storage.set(STORAGE_KEYS.counters, counters);
   return `${getModePrefix(mode)}-${year}-${pad3(next)}`;
+}
+
+const priceFormatter = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+function fmtPrice(n: number): string {
+  return priceFormatter.format(n);
 }
 
 function createEmptyItem(): InvoiceItem {
@@ -428,6 +435,7 @@ export function FacturePage({
       setClientsList([...clients]);
     }
 
+    // Répertoire d'articles : on ajoute les nouveaux articles, sans modifier les prix existants
     const items = storage.get<StoredItemPreset[]>(STORAGE_KEYS.items, []);
     const seen = new Set<string>();
     let itemsChanged = false;
@@ -436,14 +444,12 @@ export function FacturePage({
       const price = clampNumber(row.price);
       if (!desc || price <= 0 || seen.has(desc.toLowerCase())) continue;
       seen.add(desc.toLowerCase());
-      const preset: StoredItemPreset = { description: desc, price };
-      const idx = items.findIndex((i) => i.description.toLowerCase() === desc.toLowerCase());
-      if (idx >= 0) items[idx] = preset;
-      else items.unshift(preset);
+      if (items.some((i) => i.description.toLowerCase() === desc.toLowerCase())) continue;
+      items.unshift({ description: desc, price, updatedAt: new Date().toISOString() });
       itemsChanged = true;
     }
     if (itemsChanged) {
-      if (items.length > 100) items.length = 100;
+      if (items.length > 500) items.length = 500;
       storage.set(STORAGE_KEYS.items, items);
       setItemPresets([...items]);
     }
@@ -674,20 +680,152 @@ export function FacturePage({
     }));
   }
 
+  function presetFor(description: string): StoredItemPreset | undefined {
+    const d = description.trim().toLowerCase();
+    return d ? itemPresets.find((p) => p.description.toLowerCase() === d) : undefined;
+  }
+
+  function detailsAsNote(details?: string): string {
+    return (details || '').trim().replace(/\s*\n+\s*/g, ' · ').slice(0, 300);
+  }
+
   function handleItemDescriptionChange(id: string, value: string) {
-    const preset = itemPresets.find(
-      (p) => p.description.toLowerCase() === value.trim().toLowerCase()
-    );
+    const preset = presetFor(value);
     if (preset) {
       setDraftNumeric((prev) => {
         const copy = { ...prev };
         delete copy[`${id}-price`];
         return copy;
       });
-      updateItem(id, { description: value, price: preset.price });
+      const current = doc.items.find((i) => i.id === id);
+      const note = current && !current.note.trim() ? detailsAsNote(preset.details) : undefined;
+      updateItem(id, {
+        description: value,
+        price: preset.price,
+        ...(note ? { note } : {}),
+      });
     } else {
       updateItem(id, { description: value });
     }
+  }
+
+  /** Enregistre l'article dans le répertoire dès que la ligne est complète (description + prix). */
+  function rememberLine(id: string) {
+    const row = doc.items.find((i) => i.id === id);
+    if (!row) return;
+    const desc = row.description.trim();
+    const price = clampNumber(row.price);
+    if (!desc || price <= 0) return;
+    const items = storage.get<StoredItemPreset[]>(STORAGE_KEYS.items, []);
+    if (items.some((i) => i.description.toLowerCase() === desc.toLowerCase())) return;
+    const next = [{ description: desc, price, updatedAt: new Date().toISOString() }, ...items].slice(0, 500);
+    storage.set(STORAGE_KEYS.items, next);
+    setItemPresets(next);
+    showToast(`« ${desc.length > 40 ? desc.slice(0, 40) + '…' : desc} » ajouté au répertoire d’articles.`, 'success');
+  }
+
+  function updatePresetPrice(description: string, price: number) {
+    const items = storage.get<StoredItemPreset[]>(STORAGE_KEYS.items, []);
+    const next = items.map((i) =>
+      i.description.toLowerCase() === description.toLowerCase()
+        ? { ...i, price, updatedAt: new Date().toISOString() }
+        : i
+    );
+    storage.set(STORAGE_KEYS.items, next);
+    setItemPresets(next);
+    showToast('Prix du répertoire mis à jour.', 'success');
+  }
+
+  // --- Onglet Articles ---
+  const [articleSearch, setArticleSearch] = useState('');
+  const [articleForm, setArticleForm] = useState<{
+    original: string | null;
+    description: string;
+    price: string;
+    reference: string;
+    details: string;
+  } | null>(null);
+
+  function openArticleForm(p?: StoredItemPreset) {
+    setArticleForm({
+      original: p ? p.description : null,
+      description: p?.description ?? '',
+      price: p ? String(p.price) : '',
+      reference: p?.reference ?? '',
+      details: p?.details ?? '',
+    });
+  }
+
+  function saveArticle() {
+    if (!articleForm) return;
+    const description = articleForm.description.trim();
+    const price = Number(articleForm.price.replace(',', '.'));
+    if (!description) {
+      showToast('Indiquez la désignation de l’article.', 'warning');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      showToast('Indiquez un prix valide.', 'warning');
+      return;
+    }
+    const items = storage.get<StoredItemPreset[]>(STORAGE_KEYS.items, []);
+    const clash = items.some(
+      (i) =>
+        i.description.toLowerCase() === description.toLowerCase() &&
+        i.description !== articleForm.original
+    );
+    if (clash) {
+      showToast('Un article porte déjà cette désignation.', 'error');
+      return;
+    }
+    const entry: StoredItemPreset = {
+      description,
+      price,
+      reference: articleForm.reference.trim() || undefined,
+      details: articleForm.details.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = articleForm.original
+      ? items.map((i) => (i.description === articleForm.original ? entry : i))
+      : [entry, ...items];
+    storage.set(STORAGE_KEYS.items, next.slice(0, 500));
+    setItemPresets(next.slice(0, 500));
+    setArticleForm(null);
+    showToast(articleForm.original ? 'Article modifié.' : 'Article ajouté au répertoire.', 'success');
+  }
+
+  async function deleteArticle(p: StoredItemPreset) {
+    const ok = await requestConfirm({
+      title: 'Supprimer cet article ?',
+      message: `« ${p.description} » sera retiré du répertoire. Les documents déjà créés ne sont pas modifiés.`,
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    const next = storage
+      .get<StoredItemPreset[]>(STORAGE_KEYS.items, [])
+      .filter((i) => i.description !== p.description);
+    storage.set(STORAGE_KEYS.items, next);
+    setItemPresets(next);
+  }
+
+  function addArticleToDoc(p: StoredItemPreset) {
+    setDoc((prev) => {
+      const line: InvoiceItem = {
+        id: uid(),
+        description: p.description,
+        note: detailsAsNote(p.details),
+        qty: 1,
+        price: p.price,
+      };
+      const blank = prev.items.findIndex((i) => !i.description.trim() && !clampNumber(i.price));
+      const items =
+        blank >= 0 ? prev.items.map((it, idx) => (idx === blank ? line : it)) : [...prev.items, line];
+      return { ...prev, items, updatedAt: new Date().toISOString() };
+    });
+    setViewingDocId(null);
+    setSubTab('editor');
+    showToast(`« ${p.description} » ajouté au document.`, 'success');
   }
 
   function handleNumericChange(rowId: string, field: 'qty' | 'price', raw: string) {
@@ -1106,7 +1244,7 @@ export function FacturePage({
         </div>
 
         <nav
-          className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 sm:flex sm:w-auto"
+          className="grid grid-cols-4 gap-1 rounded-xl border border-slate-200 bg-white p-1 sm:flex sm:w-auto"
           aria-label="Sous-navigation facturation"
         >
           <button
@@ -1115,7 +1253,7 @@ export function FacturePage({
               setViewingDocId(null);
               setSubTab('documents');
             }}
-            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:text-sm ${
+            className={`min-h-[38px] rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:px-3 sm:text-sm ${
               subTab === 'documents'
                 ? 'bg-[var(--primary)] text-white'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1129,7 +1267,7 @@ export function FacturePage({
               setViewingDocId(null);
               setSubTab('editor');
             }}
-            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:text-sm ${
+            className={`min-h-[38px] rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:px-3 sm:text-sm ${
               subTab === 'editor'
                 ? 'bg-[var(--primary)] text-white'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1141,9 +1279,23 @@ export function FacturePage({
             type="button"
             onClick={() => {
               setViewingDocId(null);
+              setSubTab('articles');
+            }}
+            className={`min-h-[38px] rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:px-3 sm:text-sm ${
+              subTab === 'articles'
+                ? 'bg-[var(--primary)] text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Articles ({itemPresets.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewingDocId(null);
               setSubTab('clients');
             }}
-            className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:text-sm ${
+            className={`min-h-[38px] rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:px-3 sm:text-sm ${
               subTab === 'clients'
                 ? 'bg-[var(--primary)] text-white'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1974,6 +2126,7 @@ export function FacturePage({
                               onChange={(e) =>
                                 handleItemDescriptionChange(item.id, e.target.value)
                               }
+                              onBlur={() => rememberLine(item.id)}
                               placeholder="Description de la prestation"
                               className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-base text-slate-900 focus:border-[var(--primary)] focus:outline-none sm:py-1.5 sm:text-sm"
                             />
@@ -2001,7 +2154,10 @@ export function FacturePage({
                                 inputMode="decimal"
                                 value={priceVal}
                                 onChange={(e) => handleNumericChange(item.id, 'price', e.target.value)}
-                                onBlur={() => handleNumericBlur(item.id, 'price')}
+                                onBlur={() => {
+                                  handleNumericBlur(item.id, 'price');
+                                  rememberLine(item.id);
+                                }}
                                 aria-label="Prix unitaire HT"
                                 placeholder={`Prix (${currLabel})`}
                                 className="font-mono-num w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-base text-slate-900 focus:border-[var(--primary)] focus:outline-none sm:py-1.5 sm:text-sm"
@@ -2009,6 +2165,34 @@ export function FacturePage({
                             </div>
                           </div>
                         </div>
+
+                        {(() => {
+                          const ref = presetFor(item.description);
+                          if (!ref || clampNumber(item.price) <= 0 || Math.abs(clampNumber(item.price) - ref.price) < 0.005) {
+                            return null;
+                          }
+                          return (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+                              <span>
+                                Prix du répertoire : <b className="font-mono-num">{fmtPrice(ref.price)}</b>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateItem(item.id, { price: ref.price })}
+                                className="min-h-[32px] font-semibold underline"
+                              >
+                                Rétablir
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updatePresetPrice(ref.description, clampNumber(item.price))}
+                                className="min-h-[32px] font-semibold underline"
+                              >
+                                Mettre à jour le répertoire
+                              </button>
+                            </div>
+                          );
+                        })()}
 
                         <input
                           type="text"
@@ -2217,6 +2401,174 @@ export function FacturePage({
       )}
 
       {/* VUE 3 : CLIENTS */}
+      {subTab === 'articles' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Package className="h-5 w-5 text-[var(--primary)]" />
+              <h2 className="text-base font-bold text-slate-900 sm:text-lg">Répertoire d’articles</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => openArticleForm()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 text-sm font-semibold text-white"
+            >
+              <Plus className="h-4 w-4" />
+              Nouvel article
+            </button>
+          </div>
+          <p className="text-xs text-slate-500">
+            Chaque article saisi dans un document est enregistré ici avec son prix. Retrouvez-le dans
+            l’éditeur en tapant son nom, le prix se remplit tout seul.
+          </p>
+
+          {articleForm && (
+            <div className="space-y-3 rounded-xl border border-[var(--primary)] bg-white p-4">
+              <h3 className="text-sm font-bold text-[var(--primary)]">
+                {articleForm.original ? 'Modifier l’article' : 'Nouvel article'}
+              </h3>
+              <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+                Désignation
+                <input
+                  value={articleForm.description}
+                  onChange={(e) => setArticleForm({ ...articleForm, description: e.target.value })}
+                  placeholder="Ex : Caméra dôme 4 MP"
+                  className="h-11 rounded-[10px] border border-slate-300 px-3 text-base font-normal text-slate-900 focus:border-[var(--primary)] focus:outline-none"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+                  Prix unitaire HT ({currLabel})
+                  <input
+                    inputMode="decimal"
+                    value={articleForm.price}
+                    onChange={(e) => setArticleForm({ ...articleForm, price: e.target.value })}
+                    placeholder="85000"
+                    className="font-mono-num h-11 rounded-[10px] border border-slate-300 px-3 text-right text-base font-normal text-slate-900 focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+                  Référence / modèle
+                  <input
+                    value={articleForm.reference}
+                    onChange={(e) => setArticleForm({ ...articleForm, reference: e.target.value })}
+                    placeholder="DS-2CD2143G2-I"
+                    className="h-11 rounded-[10px] border border-slate-300 px-3 text-base font-normal text-slate-900 focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </label>
+              </div>
+              <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+                Détails du produit
+                <textarea
+                  rows={4}
+                  value={articleForm.details}
+                  onChange={(e) => setArticleForm({ ...articleForm, details: e.target.value })}
+                  placeholder="Résolution, objectif, portée de vision nocturne, garantie…"
+                  className="rounded-[10px] border border-slate-300 px-3 py-2 text-base font-normal text-slate-900 focus:border-[var(--primary)] focus:outline-none"
+                />
+                <span className="font-normal text-slate-500">
+                  Ces détails sont ajoutés en note sous l’article quand vous l’insérez dans un document.
+                </span>
+              </label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setArticleForm(null)}
+                  className="min-h-[44px] rounded-[10px] border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={saveArticle}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-amber-700 px-4 text-sm font-bold text-white"
+                >
+                  <Save className="h-4 w-4" />
+                  Enregistrer
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={articleSearch}
+              onChange={(e) => setArticleSearch(e.target.value)}
+              placeholder="Rechercher un article"
+              className="h-11 w-full rounded-[10px] border border-slate-300 bg-white pr-3 pl-9 text-base text-slate-900 focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+
+          {(() => {
+            const q = articleSearch.trim().toLowerCase();
+            const list = [...itemPresets]
+              .filter((p) =>
+                !q ||
+                [p.description, p.reference, p.details].filter(Boolean).join(' ').toLowerCase().includes(q)
+              )
+              .sort((a, b) => a.description.localeCompare(b.description, 'fr'));
+            if (list.length === 0) {
+              return (
+                <p className="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500">
+                  {itemPresets.length === 0
+                    ? 'Aucun article pour l’instant. Ajoutez-en un, ou saisissez une ligne avec un prix dans l’éditeur : elle sera enregistrée ici automatiquement.'
+                    : 'Aucun article ne correspond à votre recherche.'}
+                </p>
+              );
+            }
+            return (
+              <ul className="space-y-2">
+                {list.map((p) => (
+                  <li key={p.description} className="rounded-xl border border-slate-200 bg-white p-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900">{p.description}</p>
+                        {p.reference && <p className="text-xs text-slate-500">Réf. {p.reference}</p>}
+                      </div>
+                      <p className="font-mono-num shrink-0 text-right text-base font-extrabold text-[var(--primary)]">
+                        {fmtPrice(p.price)}
+                        <span className="ml-1 text-xs font-semibold text-slate-500">{currLabel}</span>
+                      </p>
+                    </div>
+                    {p.details && (
+                      <p className="mt-2 text-sm whitespace-pre-line text-slate-600">{p.details}</p>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => addArticleToDoc(p)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-indigo-800"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Ajouter au document
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openArticleForm(p)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-slate-700"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Modifier
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteArticle(p)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Supprimer
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            );
+          })()}
+        </div>
+      )}
+
       {subTab === 'clients' && (
         <div className="space-y-6">
           <div className="flex items-center justify-between">
