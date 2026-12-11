@@ -119,6 +119,11 @@ export interface StoredClient {
 export interface StoredItemPreset {
   description: string;
   price: number;
+  /** Référence / modèle (facultatif) */
+  reference?: string;
+  /** Détails du produit (facultatif) : proposés en note quand l'article est ajouté à un document */
+  details?: string;
+  updatedAt?: string;
 }
 
 export interface PendingInvoiceData {
