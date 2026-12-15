@@ -13,6 +13,7 @@ import {
   FileText,
   Package,
   Pencil,
+  Truck,
   Plus,
   Copy,
   Printer,
@@ -39,7 +40,7 @@ import type {
   ToastType,
 } from '../types';
 import { exportInvoiceExcel } from '../utils/excelExport';
-import { exportInvoicePDF } from '../utils/pdfExport';
+import { deliveryNoteNumber, exportDeliveryNotePDF, exportInvoicePDF } from '../utils/pdfExport';
 import {
   clampNumber,
   computeInvoiceTotals,
@@ -1082,38 +1083,68 @@ export function FacturePage({
     showToast(`Copie de ${item.docNumber} prête : ${copy.docNumber}.`, 'success');
   }
 
+  /** Ouvre le partage du téléphone avec le PDF ; sinon télécharge le fichier. */
+  async function shareOrDownload(blob: Blob, fileName: string, title: string, text: string) {
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+    if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
+      try {
+        await nav.share({ files: [file], title, text });
+      } catch (err) {
+        // Annulation par l'utilisateur : rien à signaler
+        if ((err as DOMException)?.name !== 'AbortError') throw err;
+      }
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Partage indisponible sur cet appareil : le PDF a été téléchargé.', 'info');
+  }
+
   async function handleSharePDF(target: InvoiceDocument = doc) {
     if (!validateBeforeExport(target)) return;
     try {
       const { blob, fileName } = exportInvoicePDF({ data: target, themeColor, output: 'blob' });
       if (!blob) throw new Error('no-blob');
-      const file = new File([blob], fileName, { type: 'application/pdf' });
-      const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-      if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
-        try {
-          await nav.share({
-            files: [file],
-            title: `${getModeTitle(target.mode)} ${target.docNumber}`,
-            text: `${getModePaperHeading(target.mode)} ${target.docNumber}`,
-          });
-        } catch (err) {
-          // Annulation par l'utilisateur : rien à signaler
-          if ((err as DOMException)?.name !== 'AbortError') throw err;
-        }
-        return;
-      }
-      // Partage non disponible (ordinateur, ancien navigateur) : on télécharge le PDF
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast('Partage indisponible sur cet appareil : le PDF a été téléchargé.', 'info');
+      await shareOrDownload(
+        blob,
+        fileName,
+        `${getModeTitle(target.mode)} ${target.docNumber}`,
+        `${getModePaperHeading(target.mode)} ${target.docNumber}`
+      );
     } catch {
       showToast('Impossible de préparer le PDF à partager.', 'error');
+    }
+  }
+
+  /** Bordereau de livraison : réservé aux factures validées. */
+  async function handleDeliveryNote(item: InvoiceDocument, share: boolean) {
+    if (normalizeMode(item.mode) !== 'facture' || !item.paid) {
+      showToast('Le bordereau est disponible pour les factures validées.', 'warning');
+      return;
+    }
+    if (!validateBeforeExport(item)) return;
+    try {
+      const out = exportDeliveryNotePDF({ data: item, themeColor, output: share ? 'blob' : 'save' });
+      if (!share) {
+        showToast(`Bordereau ${deliveryNoteNumber(item)} généré.`, 'success');
+        return;
+      }
+      if (!out.blob) throw new Error('no-blob');
+      await shareOrDownload(
+        out.blob,
+        out.fileName,
+        `Bordereau de livraison ${deliveryNoteNumber(item)}`,
+        `Bordereau de livraison ${deliveryNoteNumber(item)} — facture ${item.docNumber}`
+      );
+    } catch {
+      showToast('Impossible de générer le bordereau.', 'error');
     }
   }
 
@@ -1370,6 +1401,26 @@ export function FacturePage({
                     </span>
                   </button>
                 )}
+              {normalizeMode(viewedDocument.mode) === 'facture' && viewedDocument.paid && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeliveryNote(viewedDocument, false)}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                  >
+                    <Truck className="h-3.5 w-3.5" />
+                    <span>Bordereau de livraison</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeliveryNote(viewedDocument, true)}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-teal-200 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    <span>Partager le bordereau</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => handleDuplicate(viewedDocument)}
@@ -1611,6 +1662,17 @@ export function FacturePage({
                                 </span>
                               </button>
                             )}
+
+                          {normalizeMode(item.mode) === 'facture' && item.paid && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeliveryNote(item, false)}
+                              className="inline-flex items-center gap-1 font-medium text-teal-700 hover:text-teal-900"
+                            >
+                              <Truck className="h-3.5 w-3.5" />
+                              <span>Bordereau</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
