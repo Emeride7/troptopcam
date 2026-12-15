@@ -643,3 +643,220 @@ export function exportInstallationPDF(params: {
   doc.save(fileName);
   return { logoWarning, fileName };
 }
+
+/** N° du bordereau, dérivé de la facture : F-2026-003 → BL-2026-003 */
+export function deliveryNoteNumber(invoice: InvoiceDocument): string {
+  const base = (invoice.docNumber || '').trim().replace(/^F[-\s]?/i, '');
+  return `BL-${base || '000'}`;
+}
+
+/** Bordereau de livraison d'une facture : articles et quantités, sans aucun prix. */
+export function exportDeliveryNotePDF(params: {
+  data: InvoiceDocument;
+  themeColor: string;
+  output?: 'save' | 'blob';
+}): { logoWarning: boolean; blob?: Blob; fileName: string } {
+  const { data, themeColor } = params;
+  const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' }) as JsPDFWithAutoTable;
+  const pageW = 210;
+  const margin = 16;
+  const usableW = pageW - margin * 2;
+  const primaryColor = hexToRgb(themeColor);
+  const darkInk: [number, number, number] = [20, 33, 43];
+  const mutedInk: [number, number, number] = [91, 107, 120];
+  const borderLine: [number, number, number] = [216, 223, 229];
+  const softBg: [number, number, number] = [246, 248, 250];
+  let logoWarning = false;
+
+  doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.rect(0, 0, pageW, 3.5, 'F');
+
+  const blNumber = deliveryNoteNumber(data);
+  const today = new Date().toISOString().slice(0, 10);
+  let headerBottomY = 38;
+
+  doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text('BORDEREAU DE LIVRAISON', margin, 19);
+  doc.setTextColor(darkInk[0], darkInk[1], darkInk[2]);
+  doc.setFontSize(10);
+  doc.text(`N° ${blNumber}`, margin, 26);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(mutedInk[0], mutedInk[1], mutedInk[2]);
+  doc.text(
+    `Réf. facture n° ${data.docNumber || '—'}  ·  Établi le ${formatDateLabelFR(today)}`,
+    margin,
+    32
+  );
+
+  if (data.logo) {
+    try {
+      const type = getDataUrlMime(data.logo) === 'image/png' ? 'PNG' : 'JPEG';
+      const props = doc.getImageProperties(data.logo);
+      const ratio = Math.min(26 / props.width, 22 / props.height);
+      const imgW = Math.max(8, props.width * ratio);
+      const imgH = Math.max(8, props.height * ratio);
+      doc.addImage(data.logo, type, pageW - margin - imgW, 11, imgW, imgH, undefined, 'FAST');
+      headerBottomY = Math.max(headerBottomY, 11 + imgH + 5);
+    } catch {
+      logoWarning = true;
+    }
+  }
+
+  doc.setDrawColor(borderLine[0], borderLine[1], borderLine[2]);
+  doc.setLineWidth(0.35);
+  doc.line(margin, headerBottomY, pageW - margin, headerBottomY);
+
+  const blockY = headerBottomY + 7;
+  const colGap = 10;
+  const colW = (usableW - colGap) / 2;
+  const rightColX = margin + colW + colGap;
+
+  // Émetteur
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.text('LIVREUR / ÉMETTEUR', margin, blockY + 4);
+  let emitterY = blockY + 10;
+  doc.setFontSize(10);
+  doc.setTextColor(darkInk[0], darkInk[1], darkInk[2]);
+  const eName = doc.splitTextToSize(data.emitter.name || 'Votre entreprise', colW - 2);
+  doc.text(eName, margin, emitterY);
+  emitterY += eName.length * 4.8;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(mutedInk[0], mutedInk[1], mutedInk[2]);
+  const eLines: string[] = [];
+  if (data.emitter.address) eLines.push(...doc.splitTextToSize(data.emitter.address, colW - 2));
+  if (data.emitter.extra) eLines.push(...doc.splitTextToSize(data.emitter.extra, colW - 2));
+  if (data.emitter.tel) eLines.push(`Tél : ${data.emitter.tel}`);
+  eLines.forEach((line) => {
+    doc.text(line, margin, emitterY);
+    emitterY += 4.5;
+  });
+
+  // Client (lieu de livraison)
+  const cName = doc.splitTextToSize(data.client.name || 'Client', colW - 8);
+  const cLines: string[] = [];
+  if (data.client.address) cLines.push(...doc.splitTextToSize(data.client.address, colW - 8));
+  if (data.client.extra) cLines.push(...doc.splitTextToSize(data.client.extra, colW - 8));
+  const boxH = Math.max(24, 15 + cName.length * 4.8 + cLines.length * 4.5);
+  doc.setFillColor(softBg[0], softBg[1], softBg[2]);
+  doc.setDrawColor(borderLine[0], borderLine[1], borderLine[2]);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(rightColX, blockY, colW, boxH, 2.5, 2.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+  doc.text('LIVRÉ À', rightColX + 4, blockY + 5.5);
+  let cY = blockY + 11;
+  doc.setFontSize(10);
+  doc.setTextColor(darkInk[0], darkInk[1], darkInk[2]);
+  doc.text(cName, rightColX + 4, cY);
+  cY += cName.length * 4.8;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(mutedInk[0], mutedInk[1], mutedInk[2]);
+  cLines.forEach((line) => {
+    doc.text(line, rightColX + 4, cY);
+    cY += 4.5;
+  });
+
+  // Date de livraison à compléter
+  const dateY = Math.max(emitterY, blockY + boxH) + 7;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(darkInk[0], darkInk[1], darkInk[2]);
+  doc.text('Date de livraison :', margin, dateY);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+  doc.line(margin + 36, dateY + 0.8, margin + 86, dateY + 0.8);
+
+  // Articles : désignation + quantité, jamais de prix
+  const lines = data.items.filter((i) => (i.description || '').trim() || clampNumber(i.qty) > 0);
+  const body = lines.map((item, idx) => [
+    String(idx + 1),
+    item.note?.trim() ? `${item.description || '—'}\n${item.note.trim()}` : item.description || '—',
+    cleanSpaces(String(clampNumber(item.qty))),
+  ]);
+  const tableStartY = dateY + 7;
+  autoTable(doc, {
+    head: [['N°', 'Désignation', 'Quantité livrée']],
+    body,
+    startY: tableStartY,
+    margin: { left: margin, right: margin },
+    theme: 'plain',
+    styles: {
+      fontSize: 9,
+      cellPadding: { top: 3.5, bottom: 3.5, left: 2, right: 2 },
+      font: 'helvetica',
+      textColor: darkInk,
+      overflow: 'linebreak',
+      lineColor: borderLine,
+      lineWidth: { bottom: 0.25 },
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: darkInk,
+      fontStyle: 'bold',
+      lineColor: primaryColor,
+      lineWidth: { bottom: 0.7 },
+    },
+    columnStyles: {
+      0: { cellWidth: 14, halign: 'center' },
+      1: { cellWidth: 'auto' },
+      2: { cellWidth: 34, halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  let y = (doc.lastAutoTable?.finalY ?? tableStartY) + 8;
+  y = ensurePdfRoom(doc, y + 70);
+  y -= 70;
+
+  const totalQty = lines.reduce((acc, i) => acc + clampNumber(i.qty), 0);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(darkInk[0], darkInk[1], darkInk[2]);
+  doc.text(`${lines.length} article${lines.length > 1 ? 's' : ''} — quantité totale : ${cleanSpaces(String(totalQty))}`, margin, y);
+
+  // Observations
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(mutedInk[0], mutedInk[1], mutedInk[2]);
+  doc.text('Observations', margin, y + 8);
+  doc.setDrawColor(borderLine[0], borderLine[1], borderLine[2]);
+  doc.setLineWidth(0.25);
+  doc.line(margin, y + 14, pageW - margin, y + 14);
+  doc.line(margin, y + 20, pageW - margin, y + 20);
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.text('Marchandises reçues conformes à la commande et en bon état, sauf réserves notées ci-dessus.', margin, y + 27);
+
+  // Signatures
+  const sigW = (usableW - 10) / 2;
+  const sigY = y + 31;
+  [
+    ['Le livreur (nom, signature)', data.emitter.name],
+    ['Le client — réception (nom, date, signature)', data.client.name],
+  ].forEach(([label, name], i) => {
+    const x = margin + i * (sigW + 10);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, sigY, sigW, 30, 2, 2, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, x + 3, sigY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(mutedInk[0], mutedInk[1], mutedInk[2]);
+    doc.text(doc.splitTextToSize(name || '', sigW - 6).slice(0, 1), x + 3, sigY + 26);
+  });
+
+  const fileName = `BORDEREAU_${blNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+  if (params.output === 'blob') return { logoWarning, blob: doc.output('blob'), fileName };
+  doc.save(fileName);
+  return { logoWarning, fileName };
+}
